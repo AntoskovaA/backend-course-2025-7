@@ -1,0 +1,29 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+      - "9229:9229"        # для дебагера Chrome
+    volumes:
+      - .:/app             # щоб nodemon бачив зміни файлів
+      - /app/node_modules
+    env_file:
+      - .env
+    depends_on:
+      - db
+    command: npx nodemon --inspect=0.0.0.0 main.js
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+
+volumes:
+  pgdata:
