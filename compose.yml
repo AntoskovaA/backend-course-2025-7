@@ -11,7 +11,7 @@ services:
       - .env
     depends_on:
       - db
-    command: npx nodemon --inspect=0.0.0.0:9229 main.js
+    command: npx nodemon --legacy-watch --inspect=0.0.0.0:9229 main.js
 
   db:
     image: postgres:16-alpine

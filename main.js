@@ -6,12 +6,20 @@ const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const swaggerUi = require('swagger-ui-express');
 const swaggerJsdoc = require('swagger-jsdoc');
+const { Pool } = require('pg');
 
 const HOST = process.env.HOST || 'localhost';
 const PORT = process.env.PORT || 3000;
 const CACHE_DIR = process.env.CACHE_DIR || './cache_storage';
 
-const DB_FILE = path.join(CACHE_DIR, 'db.json');
+// Підключення до PostgreSQL
+const pool = new Pool({
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT,
+    database: process.env.DB_NAME,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+});
 
 if (!fs.existsSync(CACHE_DIR)) {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
@@ -20,24 +28,12 @@ if (!fs.existsSync(CACHE_DIR)) {
     console.log(`[System] Використовується існуюча директорія кешу: ${CACHE_DIR}`);
 }
 
-function loadInventory() {
-    if (fs.existsSync(DB_FILE)) {
-        const data = fs.readFileSync(DB_FILE, 'utf8');
-        return JSON.parse(data);
-    }
-    return [];
-}
-function saveInventory(data) {
-    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
-}
-
 const storage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, CACHE_DIR),
     filename: (req, file, cb) => cb(null, Date.now() + '-' + file.originalname)
 });
 
 const upload = multer({ storage: storage });
-let inventory = loadInventory();
 
 const app = express();
 app.use(express.json());
@@ -77,12 +73,18 @@ app.get('/SearchForm.html', (req, res) => {
  *       200:
  *         description: Список речей у форматі JSON
  */
-app.get('/inventory', (req, res) => {
-    const list = inventory.map(item => ({
-        ...item,
-        photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
-    }));
-    res.status(200).json(list);
+app.get('/inventory', async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM inventory ORDER BY created_at DESC');
+        const list = result.rows.map(item => ({
+            ...item,
+            photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
+        }));
+        res.status(200).json(list);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
 /**
@@ -108,13 +110,19 @@ app.get('/inventory', (req, res) => {
  *         description: Not Found
  */
 // ⚠️ ВАЖЛИВО: цей роут МАЄ бути вище /inventory/:id
-app.get('/inventory/:id/photo', (req, res) => {
-    const item = inventory.find(i => i.id === req.params.id);
-    if (!item || !item.photo) return res.status(404).send('Not Found');
+app.get('/inventory/:id/photo', async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM inventory WHERE id = $1', [req.params.id]);
+        const item = result.rows[0];
+        if (!item || !item.photo) return res.status(404).send('Not Found');
 
-    const filePath = path.resolve(CACHE_DIR, item.photo);
-    res.setHeader('Content-Type', 'image/jpeg');
-    res.sendFile(filePath);
+        const filePath = path.resolve(CACHE_DIR, item.photo);
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.sendFile(filePath);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
 /**
@@ -134,14 +142,20 @@ app.get('/inventory/:id/photo', (req, res) => {
  *       404:
  *         description: Not Found
  */
-app.get('/inventory/:id', (req, res) => {
-    const item = inventory.find(i => i.id === req.params.id);
-    if (!item) return res.status(404).send('Not Found');
-    
-    res.status(200).json({
-        ...item,
-        photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
-    });
+app.get('/inventory/:id', async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM inventory WHERE id = $1', [req.params.id]);
+        const item = result.rows[0];
+        if (!item) return res.status(404).send('Not Found');
+
+        res.status(200).json({
+            ...item,
+            photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
+        });
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
 /**
@@ -171,23 +185,27 @@ app.get('/inventory/:id', (req, res) => {
  *       400:
  *         description: Bad Request - імʼя не задано
  */
-app.post('/register', upload.single('photo'), (req, res) => {
+app.post('/register', upload.single('photo'), async (req, res) => {
     const { inventory_name, description } = req.body;
 
     if (!inventory_name) {
         return res.status(400).send('Bad Request: name is required');
     }
 
-    const newItem = {
-        id: uuidv4(),
-        name: inventory_name,
-        description: description || '',
-        photo: req.file ? req.file.filename : null
-    };
+    try {
+        const id = uuidv4();
+        const photo = req.file ? req.file.filename : null;
 
-    inventory.push(newItem);
-    saveInventory(inventory);
-    res.status(201).json(newItem);
+        const result = await pool.query(
+            'INSERT INTO inventory (id, name, description, photo) VALUES ($1, $2, $3, $4) RETURNING *',
+            [id, inventory_name, description || '', photo]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
 /**
@@ -215,21 +233,25 @@ app.post('/register', upload.single('photo'), (req, res) => {
  *       404:
  *         description: Not Found
  */
-app.post('/search', (req, res) => {
+app.post('/search', async (req, res) => {
     const { id, has_photo } = req.body;
-    const item = inventory.find(i => i.id === id);
 
-    if (!item) {
-        return res.status(404).send('Not Found');
+    try {
+        const result = await pool.query('SELECT * FROM inventory WHERE id = $1', [id]);
+        const item = result.rows[0];
+
+        if (!item) return res.status(404).send('Not Found');
+
+        let response = { ...item };
+        if (has_photo === 'true' && item.photo) {
+            response.photo_url = `http://${HOST}:${PORT}/inventory/${item.id}/photo`;
+        }
+
+        res.status(200).json(response);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
     }
-
-    let result = { ...item };
-    
-    if (has_photo === 'true' && item.photo) {
-        result.photo_url = `http://${HOST}:${PORT}/inventory/${item.id}/photo`;
-    }
-
-    res.status(200).json(result);
 });
 
 /**
@@ -259,16 +281,26 @@ app.post('/search', (req, res) => {
  *       404:
  *         description: Not Found
  */
-app.put('/inventory/:id', (req, res) => {
-    const item = inventory.find(i => i.id === req.params.id);
-    if (!item) return res.status(404).send('Not Found');
-
+app.put('/inventory/:id', async (req, res) => {
     const { name, description } = req.body;
-    if (name) item.name = name;
-    if (description) item.description = description;
 
-    saveInventory(inventory);
-    res.status(200).json(item);
+    try {
+        const current = await pool.query('SELECT * FROM inventory WHERE id = $1', [req.params.id]);
+        if (current.rows.length === 0) return res.status(404).send('Not Found');
+
+        const updatedName = name || current.rows[0].name;
+        const updatedDesc = description || current.rows[0].description;
+
+        const result = await pool.query(
+            'UPDATE inventory SET name = $1, description = $2 WHERE id = $3 RETURNING *',
+            [updatedName, updatedDesc, req.params.id]
+        );
+
+        res.status(200).json(result.rows[0]);
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
 /**
@@ -302,20 +334,25 @@ app.put('/inventory/:id', (req, res) => {
  *       404:
  *         description: Not Found
  */
-app.put('/inventory/:id/photo', upload.single('photo'), (req, res) => {
-    const item = inventory.find(i => i.id === req.params.id);
-    if (!item) return res.status(404).send('Not Found');
+app.put('/inventory/:id/photo', upload.single('photo'), async (req, res) => {
+    if (!req.file) return res.status(400).send('Bad Request: photo file is required');
 
-    if (!req.file) {
-        return res.status(400).send('Bad Request: photo file is required');
+    try {
+        const result = await pool.query(
+            'UPDATE inventory SET photo = $1 WHERE id = $2 RETURNING *',
+            [req.file.filename, req.params.id]
+        );
+
+        if (result.rows.length === 0) return res.status(404).send('Not Found');
+
+        res.status(200).json({
+            message: 'Photo updated successfully',
+            photo_url: `http://${HOST}:${PORT}/inventory/${result.rows[0].id}/photo`
+        });
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
     }
-
-    item.photo = req.file.filename;
-    saveInventory(inventory);
-    res.status(200).json({
-        message: 'Photo updated successfully',
-        photo_url: `http://${HOST}:${PORT}/inventory/${item.id}/photo`
-    });
 });
 
 /**
@@ -335,17 +372,20 @@ app.put('/inventory/:id/photo', upload.single('photo'), (req, res) => {
  *       404:
  *         description: Not Found
  */
-app.delete('/inventory/:id', (req, res) => {
-    const index = inventory.findIndex(i => i.id === req.params.id);
-    if (index === -1) return res.status(404).send('Not Found');
+app.delete('/inventory/:id', async (req, res) => {
+    try {
+        const result = await pool.query('DELETE FROM inventory WHERE id = $1 RETURNING *', [req.params.id]);
+        if (result.rows.length === 0) return res.status(404).send('Not Found');
 
-    inventory.splice(index, 1);
-    saveInventory(inventory);
-    res.status(200).send('Deleted successfully');
+        res.status(200).send('Deleted successfully');
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Server Error');
+    }
 });
 
-app.use((req, res) => { 
-    res.status(405).send('Method Not Allowed'); 
+app.use((req, res) => {
+    res.status(405).send('Method Not Allowed');
 });
 
 app.listen(PORT, () => {
@@ -356,3 +396,4 @@ app.listen(PORT, () => {
     Swagger: http://${HOST}:${PORT}/api-docs
     `);
 });
+//ojj
