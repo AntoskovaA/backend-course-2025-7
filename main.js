@@ -1,4 +1,4 @@
-const { Command } = require('commander');
+require('dotenv').config();
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -7,22 +7,17 @@ const { v4: uuidv4 } = require('uuid');
 const swaggerUi = require('swagger-ui-express');
 const swaggerJsdoc = require('swagger-jsdoc');
 
-const program = new Command();
+const HOST = process.env.HOST || 'localhost';
+const PORT = process.env.PORT || 3000;
+const CACHE_DIR = process.env.CACHE_DIR || './cache_storage';
 
-program
-  .requiredOption('-h, --host <type>', 'адреса сервера')
-  .requiredOption('-p, --port <number>', 'порт сервера')
-  .requiredOption('-c, --cache <path>', 'шлях до директорії кешу')
-  .parse(process.argv);
+const DB_FILE = path.join(CACHE_DIR, 'db.json');
 
-const options = program.opts();
-const DB_FILE = path.join(options.cache, 'db.json');
-
-if (!fs.existsSync(options.cache)) {
-    fs.mkdirSync(options.cache, { recursive: true });
-    console.log(`[System] Директорія кешу створена: ${options.cache}`);
+if (!fs.existsSync(CACHE_DIR)) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    console.log(`[System] Директорія кешу створена: ${CACHE_DIR}`);
 } else {
-    console.log(`[System] Використовується існуюча директорія кешу: ${options.cache}`);
+    console.log(`[System] Використовується існуюча директорія кешу: ${CACHE_DIR}`);
 }
 
 function loadInventory() {
@@ -37,7 +32,7 @@ function saveInventory(data) {
 }
 
 const storage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, options.cache),
+    destination: (req, file, cb) => cb(null, CACHE_DIR),
     filename: (req, file, cb) => cb(null, Date.now() + '-' + file.originalname)
 });
 
@@ -57,7 +52,7 @@ const swaggerOptions = {
       version: '1.0.0',
       description: 'Сервіс інвентаризації речей',
     },
-    servers: [{ url: `http://${options.host}:${options.port}` }],
+    servers: [{ url: `http://${HOST}:${PORT}` }],
   },
   apis: ['./main.js'],
 };
@@ -85,7 +80,7 @@ app.get('/SearchForm.html', (req, res) => {
 app.get('/inventory', (req, res) => {
     const list = inventory.map(item => ({
         ...item,
-        photo_url: item.photo ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` : null
+        photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
     }));
     res.status(200).json(list);
 });
@@ -117,7 +112,7 @@ app.get('/inventory/:id/photo', (req, res) => {
     const item = inventory.find(i => i.id === req.params.id);
     if (!item || !item.photo) return res.status(404).send('Not Found');
 
-    const filePath = path.resolve(options.cache, item.photo);
+    const filePath = path.resolve(CACHE_DIR, item.photo);
     res.setHeader('Content-Type', 'image/jpeg');
     res.sendFile(filePath);
 });
@@ -145,7 +140,7 @@ app.get('/inventory/:id', (req, res) => {
     
     res.status(200).json({
         ...item,
-        photo_url: item.photo ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` : null
+        photo_url: item.photo ? `http://${HOST}:${PORT}/inventory/${item.id}/photo` : null
     });
 });
 
@@ -231,7 +226,7 @@ app.post('/search', (req, res) => {
     let result = { ...item };
     
     if (has_photo === 'true' && item.photo) {
-        result.photo_url = `http://${options.host}:${options.port}/inventory/${item.id}/photo`;
+        result.photo_url = `http://${HOST}:${PORT}/inventory/${item.id}/photo`;
     }
 
     res.status(200).json(result);
@@ -319,7 +314,7 @@ app.put('/inventory/:id/photo', upload.single('photo'), (req, res) => {
     saveInventory(inventory);
     res.status(200).json({
         message: 'Photo updated successfully',
-        photo_url: `http://${options.host}:${options.port}/inventory/${item.id}/photo`
+        photo_url: `http://${HOST}:${PORT}/inventory/${item.id}/photo`
     });
 });
 
@@ -353,11 +348,11 @@ app.use((req, res) => {
     res.status(405).send('Method Not Allowed'); 
 });
 
-app.listen(options.port, options.host, () => {
+app.listen(PORT, () => {
     console.log(`
     Сервер запущено!
-    Адреса: http://${options.host}:${options.port}
-    Кеш: ${path.resolve(options.cache)}
-    Swagger: http://${options.host}:${options.port}/api-docs
+    Адреса: http://${HOST}:${PORT}
+    Кеш: ${path.resolve(CACHE_DIR)}
+    Swagger: http://${HOST}:${PORT}/api-docs
     `);
 });
